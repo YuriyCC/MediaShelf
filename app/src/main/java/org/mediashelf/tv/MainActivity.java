@@ -1708,7 +1708,15 @@ public final class MainActivity extends Activity {
                         .append(SiteDetails.verifyImage(one.poster,referer(one)));
                 }
                 outcome=report.toString();
-            }catch(Exception e){outcome="Прямой модуль недоступен: "+error(e);}
+            }catch(Exception e){
+                if(e instanceof HttpDiagnosticException)
+                    outcome="Прямой модуль недоступен\n\n"+((HttpDiagnosticException)e).report();
+                else if(e instanceof org.jsoup.HttpStatusException){
+                    org.jsoup.HttpStatusException http=(org.jsoup.HttpStatusException)e;
+                    outcome="Прямой модуль недоступен\nHTTP: "+http.getStatusCode()+
+                        "\nURL: "+http.getUrl()+"\nТело ответа недоступно";
+                }else outcome="Прямой модуль недоступен: "+error(e);
+            }
             String result=outcome;
             main.post(()->{
                 if(isFinishing())return;

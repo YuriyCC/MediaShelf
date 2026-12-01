@@ -3,6 +3,7 @@ package org.mediashelf.tv;
 import android.net.Uri;
 import org.json.JSONObject;
 import org.jsoup.Jsoup;
+import org.jsoup.Connection;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
@@ -77,10 +78,20 @@ final class SitePages {
         }
         Document doc;
         try {
-            doc=Jsoup.connect(request).userAgent(SiteDetails.USER_AGENT)
+            Connection.Response response=Jsoup.connect(request).userAgent(SiteDetails.USER_AGENT)
                 .referrer("https://xxxclub.to/")
                 .header("Accept-Language","en-US,en;q=0.9")
-                .timeout(18000).maxBodySize(3_000_000).followRedirects(true).get();
+                .timeout(18000).maxBodySize(3_000_000).followRedirects(true)
+                .ignoreHttpErrors(true).execute();
+            if(response.statusCode()<200 || response.statusCode()>=400){
+                String body="";
+                try {
+                    body=Jsoup.parse(response.body()).text();
+                }catch(Exception ignored){ }
+                throw new HttpDiagnosticException(request,response.url().toExternalForm(),
+                    response.statusCode(),response.statusMessage(),response.contentType(),body);
+            }
+            doc=response.parse();
         }catch(Exception e){
             cursor.visited.remove(request); // allow user to retry a temporary error
             throw e;
