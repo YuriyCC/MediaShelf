@@ -99,6 +99,7 @@ public final class MainActivity extends Activity {
     private boolean loadingSources = false;
     private String sourceListError = "";
     private final List<Item> catalogItems = new ArrayList<>();
+    private final LastSuccessfulResultCache<Item> directResultCache=new LastSuccessfulResultCache<>(6);
     private SitePages.Cursor sitePageCursor;
     private MultiWordSession multiWordSession;
     private int visibleCount=60;
@@ -1687,43 +1688,49 @@ public final class MainActivity extends Activity {
             },"Закрыть");
     }
     private void probeNativeXxxclub() {
-        Toast.makeText(this,"Проверка XXXClub без Jackett",Toast.LENGTH_SHORT).show();
+        Toast.makeText(this,"Проверка каталога и поиска без Jackett",Toast.LENGTH_SHORT).show();
+        String entered=queryInput==null?"":queryInput.getText().toString().trim();
+        if(entered.isEmpty())entered=lastQuery==null?"":lastQuery.trim();
+        final String query=entered.isEmpty()?"test":entered;
         worker.execute(()->{
-            String outcome;
-            try {
-                NativeSource source=NativeSources.get("xxxclub");
-                SitePages.Cursor cursor=source.begin("",0);
-                SitePages.Page first=source.fetchNext(cursor,0);
-                StringBuilder report=new StringBuilder();
-                report.append("Прямое подключение: работает\n")
-                    .append("Раздач на первой странице: ").append(first.items.size())
-                    .append("\nКатегорий адаптера: ").append(source.categories().size())
-                    .append("\nСайт показал следующую страницу: ")
-                    .append(first.more?"да":"не удалось найти")
-                    .append("\nЭто не проверка всего каталога.");
-                if(!first.items.isEmpty()){
-                    Item one=first.items.get(0);
-                    if(one.poster.isEmpty())source.enrich(one);
-                    report.append("\nПроверка постера: ")
-                        .append(SiteDetails.verifyImage(one.poster,referer(one)));
-                }
-                outcome=report.toString();
-            }catch(Exception e){
-                if(e instanceof HttpDiagnosticException)
-                    outcome="Прямой модуль недоступен\n\n"+((HttpDiagnosticException)e).report();
-                else if(e instanceof org.jsoup.HttpStatusException){
-                    org.jsoup.HttpStatusException http=(org.jsoup.HttpStatusException)e;
-                    outcome="Прямой модуль недоступен\nHTTP: "+http.getStatusCode()+
-                        "\nURL: "+http.getUrl()+"\nТело ответа недоступно";
-                }else outcome="Прямой модуль недоступен: "+error(e);
-            }
-            String result=outcome;
+            String result=probeNativeListing("КАТАЛОГ","")+
+                "\n\n──────────\n\n"+probeNativeListing("ПОИСК: "+query,query);
             main.post(()->{
                 if(isFinishing())return;
                 themedDialog().setTitle("XXXClub · диагностика")
                     .setMessage(result).setPositiveButton("Закрыть",null).show();
             });
         });
+    }
+    private String probeNativeListing(String label,String query){
+        NativeSource source=NativeSources.get("xxxclub");
+        SitePages.Cursor cursor=source.begin(query,0);
+        String requested=cursor.url;
+        StringBuilder report=new StringBuilder(label).append("\n");
+        try {
+            SitePages.Page first=source.fetchNext(cursor,0);
+            report.append("HTTP: ").append(cursor.lastHttpStatus)
+                .append("\nЗапрос: ").append(requested)
+                .append("\nКонечный URL: ").append(cursor.lastHttpUrl)
+                .append("\nТип ответа: ").append(cursor.lastContentType)
+                .append("\nПопыток: ").append(cursor.httpAttempts)
+                .append("\nРазбор HTML: успешно")
+                .append("\nРезультатов: ").append(first.items.size());
+        }catch(Exception e){
+            if(e instanceof HttpDiagnosticException)
+                report.append(((HttpDiagnosticException)e).report());
+            else {
+                report.append(cursor.lastHttpStatus>0?
+                    "HTTP: "+cursor.lastHttpStatus+"\nОшибка обработки ответа":
+                    "Ошибка подключения")
+                    .append(": ").append(error(e))
+                    .append("\nЗапрос: ").append(requested);
+                if(!cursor.lastHttpUrl.isEmpty())
+                    report.append("\nКонечный URL: ").append(cursor.lastHttpUrl);
+            }
+            report.append("\nПопыток: ").append(cursor.httpAttempts);
+        }
+        return report.toString();
     }
     private void probeSource(SourceRegistry.Source source) {
         Toast.makeText(this,"Проверяем "+source.name,Toast.LENGTH_SHORT).show();
@@ -2171,6 +2178,8 @@ public final class MainActivity extends Activity {
         // Preserve the full phrase: XXXClub's own search handles all words.
         final String providerQuery=q==null?"":q.trim();
         final int category=currentCategory;
+        final String cacheKey=source+"\n"+category+"\n"+order+"\n"+providerQuery;
+        final List<Item> cached=directResultCache.get(cacheKey);
         final int requestId=++serial;
         if(catalogScroll!=null)catalogScroll.scrollTo(0,0);
         SiteCatalog.Site configuredSite=SiteCatalog.byId(source);
@@ -2210,6 +2219,7 @@ public final class MainActivity extends Activity {
                     main.post(()->{
                         if(isFinishing() || requestId!=serial)return;
                         catalogItems.clear();catalogItems.addAll(results);
+                        directResultCache.put(cacheKey,results);
                         sitePageCursor=cursor;
                         visibleCount=60;
                         pageInfo=(source.equals("all")
@@ -2227,6 +2237,7 @@ public final class MainActivity extends Activity {
                             sitePageCursor=cursor;
                             pageInfo="Сайт не ответил напрямую: "+error(directError)+
                                 ". Можно повторить загрузку или настроить Jackett как резерв.";
+                            restoreCachedResults(cached);
                             show(catalogItems);
                         });
                         return;
@@ -2243,6 +2254,7 @@ public final class MainActivity extends Activity {
                             pageInfo="Прямой сайт недоступен: "+error(directError)+
                                 ". Результаты временно получены через Jackett; "+
                                 "возможна неполная первая страница.";
+                            if(results.isEmpty())restoreCachedResults(cached);
                             show(catalogItems);
                         });
                     }catch(Exception fallbackError){
@@ -2252,6 +2264,7 @@ public final class MainActivity extends Activity {
                             pageInfo="Прямой сайт: "+error(directError)+
                                 "; резервный Jackett: "+error(fallbackError)+
                                 ". Попробуй загрузить страницу ещё раз.";
+                            restoreCachedResults(cached);
                             show(catalogItems);
                         });
                     }
@@ -2291,6 +2304,11 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+    private void restoreCachedResults(List<Item> cached){
+        if(cached.isEmpty())return;
+        catalogItems.clear();catalogItems.addAll(cached);
+        pageInfo+="\nПоказаны сохранённые результаты этого запроса (не свежие).";
     }
     private static String error(Exception e) {
         if (e instanceof java.net.ConnectException) return "нет соединения";

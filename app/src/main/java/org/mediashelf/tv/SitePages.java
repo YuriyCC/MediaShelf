@@ -28,6 +28,8 @@ final class SitePages {
         int pageIndex;
         boolean finished;
         String message="";
+        int lastHttpStatus, httpAttempts;
+        String lastHttpUrl="", lastContentType="";
         final Set<String> visited=new HashSet<>();
         Cursor(String start){this.url=start;}
     }
@@ -47,7 +49,7 @@ final class SitePages {
         String scope=cat<0?"all":Integer.toString(cat);
         String cleaned=query==null?"":query.trim();
         String path;
-        if(cleaned.isEmpty())path="torrents/browse/"+scope;
+        if(cleaned.isEmpty())path="torrents/browse/"+scope+"/";
         else path="torrents/search/"+scope+"/"+Uri.encode(cleaned);
         return new Cursor("https://xxxclub.to/"+path);
     }
@@ -78,11 +80,7 @@ final class SitePages {
         }
         Document doc;
         try {
-            Connection.Response response=Jsoup.connect(request).userAgent(SiteDetails.USER_AGENT)
-                .referrer("https://xxxclub.to/")
-                .header("Accept-Language","en-US,en;q=0.9")
-                .timeout(18000).maxBodySize(3_000_000).followRedirects(true)
-                .ignoreHttpErrors(true).execute();
+            Connection.Response response=fetchResponse(cursor,request);
             if(response.statusCode()<200 || response.statusCode()>=400){
                 String body="";
                 try {
@@ -92,10 +90,6 @@ final class SitePages {
                     response.statusCode(),response.statusMessage(),response.contentType(),body);
             }
             doc=response.parse();
-        }catch(Exception e){
-            cursor.visited.remove(request); // allow user to retry a temporary error
-            throw e;
-        }
         // A site's search must not silently redirect to an unrelated browse
         // page: that looks like the previous catalog even though a new query
         // was entered. Treat it as a source error, not a successful search.
@@ -176,6 +170,37 @@ final class SitePages {
         String message="XXXClub · страница "+cursor.pageIndex+": "+results.size()+" раздач";
         if(cursor.finished)message+=". Ссылка Next Page не обнаружена — это НЕ означает, что каталог закончился.";
         return new Page(results,message,cursor.pageIndex,!cursor.finished);
+        }catch(Exception e){
+            cursor.visited.remove(request); // retry remains possible after HTTP or HTML failure
+            throw e;
+        }
+    }
+
+    private static Connection.Response fetchResponse(Cursor cursor,String request) throws Exception {
+        cursor.httpAttempts=0;
+        cursor.lastHttpStatus=0;
+        cursor.lastHttpUrl="";
+        cursor.lastContentType="";
+        for(int attempt=0;;attempt++){
+            cursor.httpAttempts++;
+            Connection.Response response=Jsoup.connect(request)
+                .userAgent(SiteDetails.USER_AGENT)
+                .referrer("https://xxxclub.to/")
+                .header("Accept","text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language","en-US,en;q=0.9")
+                .timeout(18000).maxBodySize(3_000_000).followRedirects(true)
+                .ignoreHttpErrors(true).execute();
+            cursor.lastHttpStatus=response.statusCode();
+            cursor.lastHttpUrl=response.url().toExternalForm();
+            cursor.lastContentType=response.contentType();
+            if(attempt==0 && HttpRetryPolicy.retryable(response.statusCode())){
+                // Only retry transient gateway/service errors once. Do not retry
+                // access-denied or rate-limit responses.
+                Thread.sleep(800);
+                continue;
+            }
+            return response;
+        }
     }
     /**
      * XXXClub uses an opaque cursor, not page numbers:
