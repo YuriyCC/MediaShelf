@@ -1678,10 +1678,13 @@ public final class MainActivity extends Activity {
             titles.add(site.title+" · "+(site.direct?"прямой модуль":"через Jackett"));
             ids.add(site.id);
         }
+        titles.add(0,"Сетевой тест · Jsoup / WebView");
+        ids.add(0,"__network_test__");
         // Android AlertDialog does not reliably combine message + item list.
         showSelectionDialog("Источники для диагностики",titles.toArray(new String[0]),(d,i)->{
                 String id=ids.get(i);
-                if(id.equals("xxxclub"))probeNativeXxxclub();
+                if(id.equals("__network_test__"))NeutralNetworkProbe.show(this,themedDialog(),worker);
+                else if(id.equals("xxxclub"))probeNativeXxxclub();
                 else probeSource(new SourceRegistry.Source(id,
                     SiteCatalog.byId(id).title,SiteCatalog.byId(id).address,
                     "",new ArrayList<SourceRegistry.Category>()));
